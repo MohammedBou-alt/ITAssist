@@ -127,3 +127,7 @@ have been removed.
 The dashboard and filtered export were exercised on one Windows 11 laptop.
 One full-scan ZIP was opened and its text and HTML contents matched.
 Physical USB use, additional PCs and live repair actions remain unverified.
+
+## License
+
+ITAssist is available under the [MIT License](LICENSE).
