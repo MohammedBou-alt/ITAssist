@@ -1,0 +1,9 @@
+* text=auto
+/App/ITAssist.ps1 -text
+*.ico binary
+*.manifest text eol=lf
+*.md text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.rc text eol=lf
+*.txt text eol=lf

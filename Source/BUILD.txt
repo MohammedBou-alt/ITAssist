@@ -1,0 +1,20 @@
+ITAssist Portable launcher source
+The App folder contains the full PowerShell application. These files build
+only the Windows x64 launcher. See README.md to run the script directly.
+
+To rebuild, use Zig 0.13.0 from this Source directory in a development copy.
+Close the app first. Use the following command on one line.
+
+zig build-exe launcher.c ITAssist.rc -target x86_64-windows-gnu -O ReleaseSmall -fstrip --subsystem windows -lc -luser32 -lbcrypt -femit-bin=../ITAssist.exe
+
+digest.h contains SHA-256 bytes for the exact App/ITAssist.ps1 (ASCII CRLF).
+After intentional edits, review the script and regenerate the header before
+building. In PowerShell, from Source, use the following lines.
+
+$scriptFile = (Resolve-Path -LiteralPath '..\App\ITAssist.ps1').Path
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try { $bytes = $sha.ComputeHash([IO.File]::ReadAllBytes($scriptFile)) } finally { $sha.Dispose() }
+Set-Content -LiteralPath '.\digest.h' -Encoding ASCII -Value ('static const unsigned char expected[32] = {' + ($bytes -join ',') + '};')
+
+Test from the parent folder with .\ITAssist.exe -SelfTest and then open the
+dashboard. Recalculate checksums after changes. Do not release private reports.

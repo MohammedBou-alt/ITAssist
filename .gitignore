@@ -1,0 +1,38 @@
+# User diagnostics and local data
+Reports/
+Report-*/
+*.html
+*.htm
+*.log
+*.etl
+*.dmp
+*.lnk
+.env
+.env.*
+# Local output and developer settings
+*.exe
+*.dll
+*.res
+*.pdb
+*.obj
+*.zip
+SHA256SUMS.txt
+dist/
+.zig-cache/
+zig-out/
+.vscode/
+Thumbs.db
+Desktop.ini
+
+# Extracted reports and support attachments
+Report.txt
+ITAssist-AI-*/
+ITAssist-Original-*/
+*.evtx
+*.cab
+*.bak
+*.pfx
+*.p12
+*.key
+*.pem
+*.user
