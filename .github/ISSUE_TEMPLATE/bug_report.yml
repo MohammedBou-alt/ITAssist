@@ -1,0 +1,63 @@
+name: Bug report
+description: Report a problem with ITAssist on Windows.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue will be public.** Keep reports, ZIPs, raw logs and unredacted screenshots private.
+        Remove names, paths, IP addresses, device IDs and secrets from error text.
+        For Repair Center problems, stop at the preview. You do not need to run a repair.
+  - type: input
+    id: version
+    attributes:
+      label: ITAssist version or commit
+      description: Use the version in the title bar or a commit ID. Enter "unknown" if the app never opened.
+      placeholder: "1.0.2"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Run winver and type just the Windows version and build if available.
+      placeholder: "Windows 11, version 24H2, build 26100"
+    validations:
+      required: true
+  - type: dropdown
+    id: launch
+    attributes:
+      label: How did you start ITAssist?
+      options:
+        - PowerShell script
+        - Portable EXE launcher
+        - Desktop shortcut
+        - Other or unsure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with the affected screen or command. Mention if it only happens sometimes.
+      placeholder: |
+        1. Open Report history.
+        2. Select an older scan.
+        3. Choose Export ZIP.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: What should ITAssist have done?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include a short redacted error message if useful.
+    validations:
+      required: true

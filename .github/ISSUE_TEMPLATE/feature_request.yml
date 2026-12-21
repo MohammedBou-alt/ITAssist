@@ -1,0 +1,36 @@
+name: Feature request
+description: Suggest an improvement to a Windows troubleshooting task.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This request will be public.** Use fictional examples and keep real reports, ZIPs,
+        device identifiers, network details and personal data out of the issue.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What task is difficult today?
+      description: Who encounters this problem and what are they trying to do?
+      placeholder: After a support call, I open two reports side by side to find which checks changed.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like ITAssist to do?
+      description: Describe the steps someone would take and where the feature would appear.
+      placeholder: Let me select two scans in Report history and compare their findings.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How could we check that it works?
+      placeholder: A check that changed from Review to OK appears as resolved. Unchanged checks stay hidden.
+  - type: textarea
+    id: impact
+    attributes:
+      label: Privacy and system changes
+      description: Would this need new data, network access, administrator rights or a repair confirmation?

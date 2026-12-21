@@ -128,6 +128,13 @@ The dashboard and filtered export were exercised on one Windows 11 laptop.
 One full-scan ZIP was opened and its text and HTML contents matched.
 Physical USB use, additional PCs and live repair actions remain unverified.
 
+## Contributing
+
+[Report a bug](https://github.com/MohammedBou-alt/ITAssist/issues/new?template=bug_report.yml) · [Request a feature](https://github.com/MohammedBou-alt/ITAssist/issues/new?template=feature_request.yml) · [Contributor guide](CONTRIBUTING.md)
+
+GitHub issues are public. Share a short, redacted example and keep your
+scan reports and ZIP exports private.
+
 ## License
 
 ITAssist is available under the [MIT License](LICENSE).
