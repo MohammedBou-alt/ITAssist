@@ -7,7 +7,7 @@ The stable public release is [v1.0.2 source](https://github.com/MohammedBou-alt/
 ## Inspect a verification run
 
 1. In [Actions](https://github.com/MohammedBou-alt/ITAssist/actions), select **Windows source verification**. Match the logged checkout to the commit that triggered the run. For a pull request, GitHub normally tests its merge commit.
-2. Inspect the PowerShell parser, script digest, launcher privilege manifest and README links. A mismatched header fails the job. The job never rewrites it.
+2. Inspect the PowerShell parser, script digest, launcher privileges, product name, version metadata and README links. A mismatched header fails the job. The job never rewrites it.
 3. Verify the Windows x64 compiler archive against the SHA-256 pinned from the [Zig download index](https://ziglang.org/download/index.json). The job uses a GitHub-hosted Windows runner and performs two builds from the same five source inputs in separate temporary directories.
 4. Compare both raw SHA-256 values. The comparison hash ignores only the four-byte PE COFF build timestamp in memory. It is never a download checksum. Any other difference fails the run. This checks repeatability within one job. Independent builders and runtime behavior still need verification.
 
