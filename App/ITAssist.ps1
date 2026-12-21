@@ -1,4 +1,4 @@
-# ITAssist 1.0.2 Portable | Windows PowerShell 5.1, STA
+# ITAssist 1.1.0-preview.1 Portable | Windows PowerShell 5.1, STA
 # Use -SelfTest to run built-in example cases without querying Windows or creating reports.
 # Saves private reports in ..\Reports relative to this file. Diagnostics are read-only. Only manually confirmed repairs can change device or service state or flush DNS.
 # Connectivity tests (gateway, www.microsoft.com, 1.1.1.1:443) are opt-in.
@@ -15,6 +15,12 @@ using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace ITAssist100 {
+    // The worker polls ISearchJob. WUA requires a DISPID 0 callback even
+    // when no progress is dispatched back to the PowerShell runspace.
+    [ComVisible(true), ClassInterface(ClassInterfaceType.AutoDispatch)]
+    public sealed class UpdateCompletion {
+        [DispId(0)] public void Invoke(object job, object args) {}
+    }
     public sealed class CpuMeter : IDisposable {
         // Processor time measures busy time. Keep native time deltas as a fallback
         // for machines with localized or unavailable performance counters.
@@ -631,7 +637,79 @@ $rules = ConvertFrom-Json -InputObject @'
   "Title": "Print job count unavailable",
   "Why": "Windows did not return the queue count.",
   "Step": "Check pending jobs in Windows before troubleshooting printing."
- }
+ },
+{
+ "Field": "DeviceIssues",
+ "When": "known",
+ "Level": "Review",
+ "Title": "Device Manager flagged devices",
+ "Why": "Device status codes can indicate a missing driver or a disabled device.",
+ "Step": "Check each code in Device Manager. Code 28 means the driver is not installed."
+},
+{
+ "Field": "DriverCoverage",
+ "When": "known",
+ "Level": "Limited",
+ "Title": "Driver inventory is incomplete",
+ "Why": "Windows did not return all requested device data.",
+ "Step": "Review Device Manager for devices that were not listed."
+},
+{
+ "Field": "AppCoverage",
+ "When": "known",
+ "Level": "Limited",
+ "Title": "Software inventory is incomplete",
+ "Why": "Some desktop registration records could not be read.",
+ "Step": "Compare with Installed apps in Windows Settings."
+},
+{
+ "Field": "DriverOffers",
+ "When": "known",
+ "Level": "Review",
+ "Title": "Driver updates offered",
+ "Why": "The configured update service returned driver offers. Driver age alone does not indicate a problem.",
+ "Step": "Confirm the model and check IT approval before installing drivers."
+},
+{
+ "Field": "WindowsOffers",
+ "When": "known",
+ "Level": "Review",
+ "Title": "Windows Update offers to review",
+ "Why": "These are non-driver offers including possible optional updates.",
+ "Step": "Check Windows Update or your company portal for the approved schedule."
+},
+{
+ "Field": "AppOffers",
+ "When": "known",
+ "Level": "Review",
+ "Title": "Application updates offered",
+ "Why": "WinGet identified upgrade candidates for matched packages.",
+ "Step": "Review each offer against your company update policy."
+},
+{
+ "Field": "OfficeOffer",
+ "When": "known",
+ "Level": "Review",
+ "Title": "Newer Office build published",
+ "Why": "The published channel build may be ahead of your managed rollout.",
+ "Step": "In PowerPoint, check File > Account and confirm the approved version with IT."
+},
+{
+ "Field": "WindowsCoverage",
+ "When": "known",
+ "Level": "Limited",
+ "Title": "Windows Update search incomplete",
+ "Why": "Access, policy or a timeout can limit the list.",
+ "Step": "Check Windows Update for additional offers."
+},
+{
+ "Field": "PackageCoverage",
+ "When": "known",
+ "Level": "Limited",
+ "Title": "Software update search incomplete",
+ "Why": "The app source or Office channel could not be fully verified.",
+ "Step": "Check your company portal and Office account page."
+}
 ]
 '@
 $signals = [ordered]@{}
@@ -668,6 +746,377 @@ function Get-Advice {
         }
     }
 }
+# All update providers run inside the full-scan worker. Return small data
+# records, never registry paths, device IDs, COM objects or command output.
+function Format-InventoryDate($Date) {
+    if ($Date -is [datetime] -and $Date.Year -gt 1900) {
+        return $Date.ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+    }
+    if ([string]$Date -match '^\d{8}$') {
+        try { return [datetime]::ParseExact([string]$Date,'yyyyMMdd',[Globalization.CultureInfo]::InvariantCulture).ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture) } catch {}
+    }
+    return 'unknown'
+}
+function Get-InventoryText($Value) {
+    $s = ([string]$Value -replace '[\x00-\x1f\u202a-\u202e\u2066-\u2069]',' ').Trim()
+    if (!$s) { return 'unknown' }
+    if ($s.Length -gt 160) { return $s.Substring(0,157) + '...' }
+    return $s
+}
+function New-InventoryRow($Name,$Info) {
+    [pscustomobject]@{Name=[string]$Name; Info=[string]$Info}
+}
+function Get-DriverInventory {
+    $signed = $devices = @()
+    $limited = $false
+    try {
+        $signed = @(Get-CimInstance -ClassName Win32_PnPSignedDriver -Property DeviceName,DeviceClass,DriverProviderName,DriverVersion,DriverDate,InstallDate -OperationTimeoutSec 12)
+    } catch { $limited = $true }
+    try {
+        $devices = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present=True' -Property Name,ConfigManagerErrorCode -OperationTimeoutSec 12)
+    } catch { $limited = $true }
+    $issues = @(foreach ($d in $devices) {
+        if ($null -eq $d.ConfigManagerErrorCode) { $limited = $true; continue }
+        $code = [int]$d.ConfigManagerErrorCode
+        if ($code -eq 0) { continue }
+        $why = switch ($code) {
+            28 { 'Driver not installed' }
+            22 { 'Device disabled' }
+            default { 'Device status needs review' }
+        }
+        New-InventoryRow (Get-InventoryText $d.Name) "$why (Device Manager code $code)"
+    })
+    $rows = @(foreach ($d in $signed) {
+        $name = Get-InventoryText $d.DeviceName
+        $class = Get-InventoryText $d.DeviceClass
+        $provider = Get-InventoryText $d.DriverProviderName
+        $version = Get-InventoryText $d.DriverVersion
+        $date = Format-InventoryDate $d.DriverDate
+        $installed = Format-InventoryDate $d.InstallDate
+        New-InventoryRow "$class / $name" "$provider $version  |  Driver date $date  |  Installed $installed"
+    })
+    [pscustomobject]@{Rows=@($rows | Sort-Object Name); Issues=$issues
+        Limited=($limited -or !$rows.Count -or !$devices.Count)}
+}
+function Get-OfficePrograms {
+    # Inspect only standard local Click-to-Run folders. Never launch Office
+    # or follow an installation URL supplied by the registry.
+    $roots = @($env:ProgramW6432,$env:ProgramFiles,${env:ProgramFiles(x86)} | Where-Object { $_ -match '^[A-Za-z]:\\' } | Select-Object -Unique)
+    $programs = [ordered]@{POWERPNT='PowerPoint';WINWORD='Word';EXCEL='Excel';OUTLOOK='Outlook (classic)';ONENOTE='OneNote';MSACCESS='Access'}
+    foreach ($program in $programs.Keys) {
+        foreach ($base in $roots) {
+            try {
+                $file = [IO.Path]::Combine($base,'Microsoft Office\root\Office16',"$program.exe")
+                if (![IO.File]::Exists($file)) { continue }
+                $version = Get-InventoryText ([Diagnostics.FileVersionInfo]::GetVersionInfo($file).FileVersion)
+                New-InventoryRow ('Microsoft ' + $programs[$program]) "File version $version  |  Office suite updates"
+                break
+            } catch { continue }
+        }
+    }
+}
+function Get-SoftwareInventory {
+    $known = @{}
+    $limited = $false
+    $office = $null
+    $views = @('Registry32')
+    if ([Environment]::Is64BitOperatingSystem) { $views = @('Registry64','Registry32') }
+    foreach ($scope in 'LocalMachine','CurrentUser') {
+        foreach ($view in $views) {
+            $root = $uninstall = $cfg = $null
+            try {
+                $root = [Microsoft.Win32.RegistryKey]::OpenBaseKey($scope,$view)
+                if ($scope -eq 'LocalMachine' -and !$office) {
+                    $cfg = $root.OpenSubKey('SOFTWARE\Microsoft\Office\ClickToRun\Configuration')
+                    if ($cfg) {
+                        $url = $cfg.GetValue('UpdateChannel')
+                        if (!$url) { $url = $cfg.GetValue('CDNBaseUrl') }
+                        $office = @{Build=[string]$cfg.GetValue('VersionToReport'); Channel=(Get-ChannelKey $url)}
+                    }
+                }
+                $uninstall = $root.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')
+                if (!$uninstall) { continue }
+                foreach ($id in $uninstall.GetSubKeyNames()) {
+                    $key = $null
+                    try {
+                        $key = $uninstall.OpenSubKey($id)
+                        if (!$key -or $key.GetValue('SystemComponent') -eq 1 -or $key.GetValue('ParentKeyName')) { continue }
+                        $name = [string]$key.GetValue('DisplayName')
+                        if (!$name.Trim()) { continue }
+                        $name = Get-InventoryText $name
+                        $version = Get-InventoryText $key.GetValue('DisplayVersion')
+                        $date = Format-InventoryDate $key.GetValue('InstallDate')
+                        $publisher = Get-InventoryText $key.GetValue('Publisher')
+                        $fingerprint = "$name|$version|$publisher"
+                        if (!$known.ContainsKey($fingerprint)) {
+                            $known[$fingerprint] = New-InventoryRow $name "Version $version  |  $publisher  |  Install record $date"
+                        }
+                    } catch { $limited = $true } finally { if ($key) { $key.Dispose() } }
+                }
+            } catch { $limited = $true } finally {
+                foreach ($key in $cfg,$uninstall,$root) { if ($key) { $key.Dispose() } }
+            }
+        }
+    }
+    $officeApps = @(Get-OfficePrograms)
+    [pscustomobject]@{Rows=@($known.Values | Sort-Object Name,Info); OfficePrograms=$officeApps; Office=$office; Limited=($limited -or !$known.Count)}
+}
+function Get-ChannelKey([string]$Url) {
+    if ($Url -match '^https?://officecdn\.microsoft\.com/pr/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})/?$') {
+        return $Matches[1]
+    }
+}
+function Compare-OfficeBuild($Office,$Channels) {
+    # Match the configured channel only. Never request a URL from the registry.
+    if (!$Office.Channel -or $Office.Build -notmatch '^16\.0\.\d+\.\d+$') { throw 'Unknown configuration' }
+    $found = @($Channels | Where-Object {
+        $_.officeVersions.Count -and (Get-ChannelKey $_.officeVersions[0].cdnBaseUrl) -eq $Office.Channel
+    })
+    if ($found.Count -ne 1 -or $found[0].latestVersion -notmatch '^16\.0\.\d+\.\d+$') { throw 'Unsupported channel' }
+    $latest = [version]$found[0].latestVersion
+    $installed = [version]$Office.Build
+    $status = if ($latest -gt $installed) { 'Newer channel build' } elseif ($latest -eq $installed) { 'Matches channel' } else { 'Installed build ahead of feed' }
+    [pscustomobject]@{Newer=($latest -gt $installed); Text="$status  |  Installed $installed  |  Published $latest"}
+}
+function Get-OfficeOffer($Office) {
+    $feed = Invoke-RestMethod -Uri 'https://clients.config.office.net/releases/v1.0/OfficeReleases' -UseBasicParsing -TimeoutSec 12 -MaximumRedirection 0 -ErrorAction Stop
+    Compare-OfficeBuild $Office $feed
+}
+
+# WinGet tabulates localized results. Accept only distinct package IDs and
+# version pairs. Do not match display names to local inventory records.
+function Convert-WinGetTable([string]$OutputText) {
+    $cleanText = $OutputText -replace '\x1b\[[0-9;?]*[A-Za-z]',''
+    $lines = @($cleanText -split '[\r\n]+' | Where-Object { $_.Trim() })
+    $divider = -1
+    for ($n=1; $n -lt $lines.Count; $n++) {
+        if ($lines[$n] -match '^\s*-{12,}\s*$') { $divider=$n; break }
+    }
+    if ($divider -lt 1) { throw 'Missing WinGet columns' }
+    $header = $lines[$divider-1]
+    # The ID header is a stable landmark in supported locales. Determine the
+    # version pair from each row so long titles do not shift version columns.
+    if ($header -notmatch '(?i)\s+Id\s+') { throw 'Unrecognized WinGet layout' }
+    $rows = [Collections.Generic.List[object]]::new()
+    $partial = $false
+    for ($n=$divider+1; $n -lt $lines.Count; $n++) {
+        $line = $lines[$n].Trim()
+        if ($line -match '^(\d{1,6})\s+' -and $n -eq $lines.Count-1 -and [int]$Matches[1] -eq $rows.Count) { continue }
+        if ($line -notmatch '^(.+?)\s+([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)\s+(\S+)\s+(\S+)(?:\s+winget)?$') {
+            $partial=$true
+            continue
+        }
+        $name = Get-InventoryText $Matches[1]
+        $package = $Matches[2]
+        $current = $Matches[3]
+        $next = $Matches[4]
+        if ($current -notmatch '^v?\d[\w.+-]*$' -or $next -notmatch '^v?\d[\w.+-]*$' -or $next -eq $current) { $partial=$true; continue }
+        $rows.Add((New-InventoryRow $name "WinGet offer  |  $current -> $next  |  $package"))
+    }
+    if (!$rows.Count) { throw 'No verifiable WinGet rows' }
+    [pscustomobject]@{Rows=$rows.ToArray(); Limited=$partial}
+}
+function Get-WinGetOffers {
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    if (!$local) { throw 'No local app directory' }
+    $path = [IO.Path]::Combine($local,'Microsoft','WindowsApps','winget.exe')
+    if (![IO.File]::Exists($path)) { throw 'App Installer unavailable' }
+    $p = [Diagnostics.Process]::new()
+    try {
+        $p.StartInfo.FileName = $path
+        $p.StartInfo.Arguments = 'list --upgrade-available --source winget --disable-interactivity'
+        $p.StartInfo.UseShellExecute = $false
+        $p.StartInfo.CreateNoWindow = $true
+        $p.StartInfo.RedirectStandardOutput = $true
+        $p.StartInfo.RedirectStandardError = $true
+        $p.StartInfo.StandardOutputEncoding = [Text.Encoding]::UTF8
+        if (!$p.Start()) { throw 'Cannot list packages' }
+        $stdout = $p.StandardOutput.ReadToEndAsync()
+        $stderr = $p.StandardError.ReadToEndAsync()
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (!$p.WaitForExit(200)) {
+            if ($sync.Cancel -or $clock.Elapsed.TotalSeconds -gt 30) { throw 'WinGet timeout' }
+        }
+        if (!$stdout.Wait(1000) -or !$stderr.Wait(1000) -or $p.ExitCode -ne 0 -or $stderr.Result.Trim()) {
+            throw 'WinGet inventory unavailable'
+        }
+        Convert-WinGetTable $stdout.Result
+    } finally {
+        try { if (!$p.HasExited) { $p.Kill() } } catch {}
+        $p.Dispose()
+    }
+}
+
+function Get-UpdateHistory {
+    $recent = @()
+    $restart = 'Unknown'
+    $last = 'Unavailable'
+    try {
+        $system = New-Object -ComObject Microsoft.Update.SystemInfo
+        $restart = if ($system.RebootRequired) { 'Required by Windows Update' } else { 'Not requested by Windows Update' }
+    } catch {}
+    try {
+        $session = New-Object -ComObject Microsoft.Update.Session
+        $searcher = $session.CreateUpdateSearcher()
+        $count = [Math]::Min(100,[int]$searcher.GetTotalHistoryCount())
+        $last = 'No successful installation in recent history'
+        if ($count -gt 0) {
+            $history = $searcher.QueryHistory(0,$count)
+            for ($i=0; $i -lt $history.Count; $i++) {
+                $item = $history.Item($i)
+                if ($item.Operation -ne 1) { continue }
+                $date = Format-InventoryDate $item.Date
+                if ($item.ResultCode -eq 2 -and $last -like 'No successful*') { $last = $date }
+                if ($recent.Count -ge 20) { continue }
+                $result = switch ($item.ResultCode) {
+                    2 { 'Installed' }
+                    3 { 'Installed with errors' }
+                    4 { 'Failed attempt' }
+                    5 { 'Cancelled' }
+                    default { 'Other result' }
+                }
+                $recent += New-InventoryRow "$date / $result" (Get-InventoryText $item.Title)
+            }
+        }
+    } catch { $last = 'Unavailable' }
+    [pscustomobject]@{Last=$last; Restart=$restart; Rows=$recent}
+}
+function Get-WindowsOffers {
+    # Use the default managed source. No registration, approval or installer.
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $searcher = $session.CreateUpdateSearcher()
+    $searcher.Online = $true
+    $searcher.CanAutomaticallyUpgradeService = $false
+    $callback = [ITAssist100.UpdateCompletion]::new()
+    $job = $searcher.BeginSearch('IsInstalled=0 and IsHidden=0',$callback,$null)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        while (!$job.IsCompleted) {
+            if ($sync.Cancel -or $clock.Elapsed.TotalSeconds -gt 60) { throw 'Search timeout' }
+            Start-Sleep -Milliseconds 250
+        }
+        $result = $searcher.EndSearch($job)
+        if ($result.ResultCode -notin 2,3) { throw 'Search failed' }
+        $driverOffers = [Collections.Generic.List[object]]::new()
+        $otherOffers = [Collections.Generic.List[object]]::new()
+        for ($i=0; $i -lt $result.Updates.Count; $i++) {
+            $item = $result.Updates.Item($i)
+            $title = Get-InventoryText $item.Title
+            $offer = New-InventoryRow 'Windows Update offer' $title
+            if ([int]$item.Type -eq 2) { $driverOffers.Add($offer) }
+            else { $otherOffers.Add($offer) }
+        }
+        [pscustomobject]@{Drivers=$driverOffers.ToArray(); Other=$otherOffers.ToArray()
+            Limited=($result.ResultCode -eq 3 -or $result.Warnings.Count -gt 0)}
+    } finally {
+        if (!$job.IsCompleted) { [void]$job.RequestAbort() }
+        if ($job.IsCompleted) { [void]$job.CleanUp() }
+    }
+}
+function Format-OfferCount($Provider,$Offers) {
+    if (!$Provider) { return 'Unavailable - check access or policy' }
+    if ($Provider.Limited) { return "Partial scan - $($Offers.Count) offers identified" }
+    if (!$Offers.Count) { return 'No offers found by this source' }
+    return "$($Offers.Count) available - review before updating"
+}
+function Format-InventoryCount($Inventory) {
+    if (!$Inventory) { return 'Unavailable' }
+    if ($Inventory.Limited) { return "Partial scan - $($Inventory.Rows.Count) records" }
+    if ($Inventory.Rows.Count -eq 1) { return '1 record' }
+    return "$($Inventory.Rows.Count) records"
+}
+function Write-InventoryPage($Page,$Title,$Summary,$Entries) {
+    # Only fixed summary fields are eligible for filtered export. Device and
+    # package names, versions and update titles stay in the private section.
+    $sync.Category = $Page
+    $summaryHtml = foreach ($pair in $Summary.GetEnumerator()) {
+        Show-Item $pair.Key $pair.Value
+    }
+    $sync.Inventory[$Page] = @($Entries)
+    $rowsHtml = foreach ($entry in $Entries) {
+        $key = [Net.WebUtility]::HtmlEncode($entry.Name)
+        $value = [Net.WebUtility]::HtmlEncode($entry.Info)
+        "<tr><th>$key</th><td>$value</td></tr>"
+    }
+    "<h2>$Title</h2><table>$($summaryHtml -join '')</table>"
+    if ($Entries.Count) {
+        "<details><summary>View $($Entries.Count) records &middot; private</summary><table>$($rowsHtml -join '')</table></details>"
+    }
+}
+function Invoke-Inventory {
+    $sync.Status = 'Reading driver versions and Device Manager status...'
+    $drivers = $apps = $history = $wu = $packages = $comparison = $null
+    try { $drivers = Get-DriverInventory } catch {}
+    $sync.Status = 'Reading registered desktop apps and Office...'
+    try { $apps = Get-SoftwareInventory } catch {}
+    try { $history = Get-UpdateHistory } catch {}
+    $driverResult = $windowsResult = $winGetResult = 'Skipped - enable in Settings'
+    $officeResult = 'Click-to-Run not detected'
+    if (!$apps -or (!$apps.Office -and ($apps.Limited -or $apps.OfficePrograms.Count))) { $officeResult = 'Unavailable' }
+    if ($apps.Office) {
+        $build = Get-InventoryText $apps.Office.Build
+        $officeResult = "Installed $build  |  Channel check off"
+    }
+    if ($sync.CheckWindows -and !$sync.Cancel) {
+        $sync.Status = 'Checking Windows Update for driver and system offers...'
+        try { $wu = Get-WindowsOffers } catch {}
+        $driverResult = Format-OfferCount $wu $wu.Drivers
+        $windowsResult = Format-OfferCount $wu $wu.Other
+    }
+    if ($sync.CheckApps -and !$sync.Cancel) {
+        if ($apps.Office) {
+            $sync.Status = 'Comparing the Microsoft Office channel build...'
+            try {
+                $comparison = Get-OfficeOffer $apps.Office
+                $officeResult = $comparison.Text
+            } catch { $officeResult = "Installed $build  |  Channel comparison unavailable" }
+        }
+        $sync.Status = 'Checking WinGet for application updates...'
+        try { $packages = Get-WinGetOffers } catch {}
+        $winGetResult = Format-OfferCount $packages $packages.Rows
+        if (!$packages) { $winGetResult = 'Unavailable - no verifiable WinGet list' }
+    }
+    if ($sync.Cancel) { return }
+    if (!$history) { $history = @{Last='Unavailable';Restart='Unavailable';Rows=@()} }
+    $deviceResult = 'Unavailable'
+    if ($drivers) {
+        $deviceResult = "$($drivers.Issues.Count) flagged"
+        if ($drivers.Limited) { $deviceResult += ' (partial scan)' }
+        if ($drivers.Issues.Count) { Add-Signal DeviceIssues Drivers $drivers.Issues.Count $deviceResult }
+    }
+    if (!$drivers -or $drivers.Limited) { Add-Signal DriverCoverage Drivers 'Partial' 'Incomplete driver or device readings' }
+    if (!$apps -or $apps.Limited) { Add-Signal AppCoverage Software 'Partial' 'Incomplete desktop inventory' }
+    if ($wu.Drivers.Count) { Add-Signal DriverOffers Drivers $wu.Drivers.Count $driverResult }
+    if ($wu.Other.Count) { Add-Signal WindowsOffers Updates $wu.Other.Count $windowsResult }
+    if ($packages.Rows.Count) { Add-Signal AppOffers Software $packages.Rows.Count $winGetResult }
+    if ($comparison.Newer) { Add-Signal OfficeOffer Software 'Newer' 'Newer build on the configured channel' }
+    if ($sync.CheckWindows -and (!$wu -or $wu.Limited)) { Add-Signal WindowsCoverage Updates 'Partial' 'Windows Update search incomplete' }
+    if ($sync.CheckApps -and (!$packages -or $packages.Limited -or ($apps.Office -and !$comparison))) {
+        Add-Signal PackageCoverage Software 'Partial' 'WinGet or Office check incomplete'
+    }
+    $driverSummary = [ordered]@{
+        'Driver records'=(Format-InventoryCount $drivers)
+        'Device status'=$deviceResult
+        'Driver updates'=$driverResult
+    }
+    $appSummary = [ordered]@{
+        'Desktop apps'=(Format-InventoryCount $apps)
+        'App updates'=$winGetResult
+        'Office suite'=$officeResult
+    }
+    $systemSummary = [ordered]@{
+        'System updates'=$windowsResult
+        'Last successful install'=$history.Last
+        'Restart status'=$history.Restart
+    }
+    $driverRows = @(@($wu.Drivers) + @($drivers.Issues) + @($drivers.Rows) | Where-Object { $_ })
+    $appRows = @(@($packages.Rows) + @($apps.OfficePrograms) + @($apps.Rows) | Where-Object { $_ })
+    $systemRows = @(@($wu.Other) + @($history.Rows) | Where-Object { $_ })
+    Write-InventoryPage Drivers 'Drivers' $driverSummary $driverRows
+    Write-InventoryPage Software 'Software' $appSummary $appRows
+    Write-InventoryPage Updates 'Windows Update' $systemSummary $systemRows
+}
+
 if ($sync.Mode -eq 'SelfTest') {
     $cases = ConvertFrom-Json -InputObject @'
 [{"Field": "Capacity", "Value": null, "Expected": "Limited"}, {"Field": "Capacity", "Value": 49.88876390451193, "Expected": "Review"}, {"Field": "Capacity", "Value": 79.9, "Expected": "Review"}, {"Field": "Capacity", "Value": 80, "Expected": "OK"}, {"Field": "Capacity", "Value": 101, "Expected": "OK"}, {"Field": "Capacity", "Value": 129, "Expected": "Limited"}, {"Field": "Disk", "Value": null, "Expected": "Limited"}, {"Field": "Disk", "Value": 0, "Expected": "Attention"}, {"Field": "Disk", "Value": 4.999, "Expected": "Attention"}, {"Field": "Disk", "Value": 5, "Expected": "Review"}, {"Field": "Disk", "Value": 9.9, "Expected": "Review"}, {"Field": "Disk", "Value": 10, "Expected": "OK"}, {"Field": "Disk", "Value": 20, "Expected": "OK"}, {"Field": "Memory", "Value": null, "Expected": "Limited"}, {"Field": "Memory", "Value": 0, "Expected": "OK"}, {"Field": "Memory", "Value": 64, "Expected": "OK"}, {"Field": "Memory", "Value": 84.99, "Expected": "OK"}, {"Field": "Memory", "Value": 85, "Expected": "Review"}, {"Field": "Cpu", "Value": null, "Expected": "Limited"}, {"Field": "Cpu", "Value": 2, "Expected": "OK"}, {"Field": "Cpu", "Value": 89.9, "Expected": "OK"}, {"Field": "Cpu", "Value": 90, "Expected": "Review"}, {"Field": "Coverage", "Value": 0, "Expected": "OK"}, {"Field": "Coverage", "Value": 4, "Expected": "Limited"}, {"Field": "Internet", "Value": "Both", "Expected": "OK"}, {"Field": "Internet", "Value": "Neither", "Expected": "Attention"}, {"Field": "Internet", "Value": "DnsOnly", "Expected": "Review"}, {"Field": "Internet", "Value": "TcpOnly", "Expected": "Review"}, {"Field": "Internet", "Value": "Off", "Expected": "Skipped"}, {"Field": "AudioCode", "Value": null, "Expected": "Limited"}, {"Field": "AudioCode", "Value": 0, "Expected": "OK"}, {"Field": "AudioCode", "Value": 1, "Expected": "Review"}, {"Field": "Playback", "Value": null, "Expected": "Limited"}, {"Field": "Playback", "Value": "Default", "Expected": "OK"}, {"Field": "Playback", "Value": "None", "Expected": "Review"}, {"Field": "Playback", "Value": "Uncertain", "Expected": "Limited"}, {"Field": "Compare", "Value": null, "Expected": "Limited"}, {"Field": "Compare", "Value": "Connected", "Expected": "OK"}, {"Field": "Compare", "Value": "Unchanged", "Expected": "Review"}, {"Field": "Compare", "Value": "Ready", "Expected": "Review"}, {"Field": "Compare", "Value": "Other", "Expected": "Limited"}, {"Field": "Queues", "Value": null, "Expected": "Limited"}, {"Field": "Queues", "Value": "Offline", "Expected": "Review"}, {"Field": "Queues", "Value": "Error", "Expected": "Review"}, {"Field": "Queues", "Value": "Unknown", "Expected": "Limited"}, {"Field": "Queues", "Value": "Empty", "Expected": "Skipped"}, {"Field": "Queues", "Value": "Other", "Expected": "OK"}, {"Field": "Jobs", "Value": null, "Expected": "Limited"}, {"Field": "Jobs", "Value": 0, "Expected": "Omit"}, {"Field": "Jobs", "Value": 3, "Expected": "Info"}, {"Field": "Spooler", "Value": null, "Expected": "Limited"}, {"Field": "Spooler", "Value": "Stopped", "Expected": "Review"}, {"Field": "Spooler", "Value": "Running", "Expected": "OK"}, {"Field": "AudioEndpointBuilder", "Value": null, "Expected": "Limited"}, {"Field": "AudioEndpointBuilder", "Value": "Stopped", "Expected": "Review"}, {"Field": "AudioEndpointBuilder", "Value": "Running", "Expected": "OK"}, {"Field": "Audiosrv", "Value": null, "Expected": "Limited"}, {"Field": "Audiosrv", "Value": "Stopped", "Expected": "Review"}, {"Field": "Audiosrv", "Value": "Running", "Expected": "OK"}]
@@ -1034,7 +1483,7 @@ section div{background:#192d42;padding:16px;border-radius:10px}b{display:block;c
 progress{width:100%;display:block;margin-top:10px;accent-color:#56dac1}
 td{overflow-wrap:anywhere}h2{margin-top:32px;font-size:21px}
 tr:first-child th:nth-child(n+2){width:auto}th{font-size:15px}summary{cursor:pointer;color:#66e4cc;padding:12px 0}
-</style><small>ITASSIST / 1.0.2 PORTABLE</small><h1>Device diagnostics</h1>
+</style><small>ITASSIST / 1.1.0-preview.1 PORTABLE</small><h1>Device diagnostics</h1>
 <p>Local snapshot &middot; $($now.ToString('yyyy-MM-dd HH:mm:ss'))</p>
 $adviceHtml
 $deviceSection</html>
@@ -1326,6 +1775,8 @@ foreach ($label in $locations.Keys) {
     $bigFiles += $item.Files
 }
 Add-SystemSignals
+$inventoryHtml = @(Invoke-Inventory)
+if ($sync.Cancel) { return }
 $adviceHtml = Save-Advice
 $privateSection = '<p>Storage file names omitted. Select List largest file paths and run another full scan to list the five largest files found.</p>'
 if ($IncludePaths) {
@@ -1347,12 +1798,14 @@ section div{background:#192d42;padding:16px;border-radius:10px}b{display:block;c
 progress{width:100%;display:block;margin-top:10px;accent-color:#56dac1}
 td{overflow-wrap:anywhere}h2{margin-top:32px;font-size:21px}
 tr:first-child th:nth-child(n+2){width:auto}th{font-size:15px}summary{cursor:pointer;color:#66e4cc;padding:12px 0}
-</style><small>ITASSIST / 1.0.2 PORTABLE</small><h1>System overview</h1>
+</style><small>ITASSIST / 1.1.0-preview.1 PORTABLE</small><h1>System overview</h1>
 <p>Local snapshot &middot; $($now.ToString('yyyy-MM-dd HH:mm:ss'))</p>
 <section>$($meters -join '')</section>
 $adviceHtml
 <h2>Connectivity</h2><table>$($checks -join '')</table>
 $deviceSection
+$($inventoryHtml -join '')
+<p>Offers reflect the checked sources only. A newer Office channel build may be staged by IT. Driver dates and app registration dates do not prove the last update time. History shows up to 20 installations or attempts from the last 100 events.</p>
 <h2>Storage by folder</h2>
 <table>$($storageRows -join '')</table>
 <p>Only the listed folders are checked. Sizes are logical totals, not space you can necessarily recover. Custom locations can be on another drive. Links, offline items and inaccessible entries are skipped.</p>
@@ -1368,7 +1821,7 @@ $sync.Report = $report
 
 }
 # Export is local and opt-in. Only one timestamped scan is considered.
-# Parse only the fixed sections produced by ITAssist 1.0.x. No HTML is executed.
+# Parse only the fixed sections produced by ITAssist 1.0.x and 1.1.x. No HTML is executed.
 function Convert-ScanCell([string]$Value) {
     $plain = [Net.WebUtility]::HtmlDecode(($Value -replace '<[^>]*>', ' '))
     return ($plain -replace '[\x00-\x1F\s]+',' ').Trim()
@@ -1377,13 +1830,13 @@ function New-ScanText([string]$Html) {
     $modeMatch = [regex]::Match($Html,'<title>ITAssist \| (Full|Devices|Compare) scan</title>')
     $timeMatch = [regex]::Match($Html,'Local snapshot &middot; (\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d)')
     if (!$modeMatch.Success -or !$timeMatch.Success -or !$Html.TrimEnd().EndsWith('</html>')) {
-        throw 'Expected a completed ITAssist 1.0 portable scan. Run a new scan and try again.'
+        throw 'Expected a completed ITAssist portable scan. Run a new scan and try again.'
     }
     $kind = $modeMatch.Groups[1].Value
     $out = [Text.StringBuilder]::new()
     [void]$out.AppendLine("ITAssist | $kind scan | $($timeMatch.Groups[1].Value) local time")
     [void]$out.AppendLine('One Windows snapshot. No repairs ran during this scan.')
-    [void]$out.AppendLine('Filtered export. Network configuration, file paths, playback names and battery history are omitted.')
+    [void]$out.AppendLine('Filtered export. Inventory details, network configuration, file paths, playback names and battery history are omitted.')
     [void]$out.AppendLine('Device model, OS, driver versions, scan time and folder totals may remain. Review before sharing.')
     [void]$out.AppendLine()
     [void]$out.AppendLine('SMART DIAGNOSTICS')
@@ -1407,6 +1860,9 @@ function New-ScanText([string]$Html) {
         'Storage by folder'='^(Downloads|Desktop|Documents|Videos|Pictures|User temp)$'
         'Printing'='^(Print Spooler|Installed queues|Visible print jobs|Queue \d+( \(default\))?)$'
         'Audio services and drivers'='^(Windows Audio|Audio Endpoint Builder|Realtek audio driver|Audio controller)$'
+        'Drivers'='^(Driver records|Device status|Driver updates)$'
+        'Software'='^(Desktop apps|App updates)$'
+        'Windows Update'='^(System updates|Last successful install|Restart status)$'
         'Playback outputs'='^Output \d+$'
     }
     $sectionPattern = '(?s)<h2>([^<]+)</h2>\s*<table>(.*?)</table>'
@@ -1482,6 +1938,8 @@ function Test-ScanArchive {
 <h2>Playback outputs</h2><table><tr><th>Output</th><th>Before</th><th>After</th></tr><tr><th>PRIVATE NAME</th><td>Ready</td><td><b>Default Device</b></td></tr></table>
 <h2>System and battery</h2><table><tr><th>Computer</th><td>Sample &amp; test</td></tr><tr><th>Windows</th><td>Windows 11</td></tr></table>
 <details><summary>PRIVATE</summary><h2>Printing</h2><table><tr><th>Print Spooler</th><td>PRIVATE</td></tr></table></details>
+<h2>Software</h2><table><tr><th>Desktop apps</th><td>42 records</td></tr><tr><th>Office suite</th><td>PRIVATE BUILD</td></tr></table>
+<details><summary>App list</summary><table><tr><th>PRIVATE PROGRAM</th><td>PRIVATE VERSION</td></tr></table></details>
 <a href="Battery.html">PRIVATE LINK</a></html>
 '@
     $name = 'Report-20250203-223344-567'
@@ -1501,7 +1959,7 @@ function Test-ScanArchive {
                     if ($fullMode) {
                         if ($expected -eq 'Overview.html' -and $content -cne $sample) { throw 'Original overview changed.' }
                         if ($expected -eq 'Battery.html' -and $content -cne 'PRIVATE BATTERY') { throw 'Battery data changed.' }
-                    } elseif ($content -match 'PRIVATE|Battery\.html' -or $content -notmatch '49\.9%' -or $content -notmatch 'Windows 11' -or $content -notmatch 'Default Device') {
+                    } elseif ($content -match 'PRIVATE|Battery\.html' -or $content -notmatch '42 records' -or $content -notmatch '49\.9%' -or $content -notmatch 'Windows 11' -or $content -notmatch 'Default Device') {
                         throw 'Unexpected filtered ZIP contents.'
                     }
                 }
@@ -1809,7 +2267,7 @@ function New-DesktopLink {
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     if (!$desktop -or ![IO.Directory]::Exists($desktop)) { throw 'Cannot access your desktop.' }
     if (![IO.File]::Exists($portableLauncher)) { throw 'ITAssist.exe is missing. Extract the complete ZIP.' }
-    $linkPath = Join-Path $desktop 'ITAssist 1.0.2 Portable.lnk'
+    $linkPath = Join-Path $desktop 'ITAssist 1.1.0-preview.1 Portable.lnk'
     if (Test-Path -LiteralPath $linkPath) { return 'A portable shortcut already exists. Check its target if you moved the folder.' }
     $shell = New-Object -ComObject WScript.Shell
     $link = $null
@@ -1818,11 +2276,11 @@ function New-DesktopLink {
         $link.TargetPath = $portableLauncher
         $link.WorkingDirectory = $portableRoot
         $link.IconLocation = $portableLauncher + ',0'
-        $link.Description = 'Open ITAssist 1.0.2 Portable'
+        $link.Description = 'Open ITAssist 1.1.0-preview.1 Portable'
         $link.WindowStyle = 1
         $link.Save()
         if (![IO.File]::Exists($linkPath)) { throw 'Windows did not save the shortcut.' }
-        return 'Created ITAssist 1.0.2 Portable on your desktop.'
+        return 'Created ITAssist 1.1.0-preview.1 Portable on your desktop.'
     } finally {
         if ($null -ne $link) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($link) }
         [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
@@ -1831,7 +2289,7 @@ function New-DesktopLink {
 
 $layout = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="ITAssist 1.0.2 Portable   |   Windows diagnostics" Width="1090" Height="710" MinWidth="770" MinHeight="480"
+ Title="ITAssist 1.1.0-preview.1 Portable   |   Windows diagnostics" Width="1090" Height="710" MinWidth="770" MinHeight="480"
  WindowStartupLocation="CenterScreen" Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource Ink}"
  FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
@@ -1897,7 +2355,7 @@ $layout = @'
      <Path Stroke="#082C39" StrokeThickness="2.4" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center" Data="M0,12 L5,12 9,2 14,22 18,12 24,12"/>
     </Border>
     <TextBlock Text="ITAssist" FontSize="22" Foreground="White" FontWeight="SemiBold" Margin="10,0,6,0" VerticalAlignment="Center"/>
-    <TextBlock Text="1.0.2" FontSize="12" Foreground="#98B0C8" VerticalAlignment="Center"/>
+    <TextBlock Text="1.1 DEV" FontSize="12" Foreground="#98B0C8" VerticalAlignment="Center"/>
    </StackPanel>
    <StackPanel DockPanel.Dock="Bottom" Margin="20,14,10,18">
     <TextBlock Text="LOCAL DEVICE" FontSize="11" Foreground="#86A4C2"/>
@@ -1913,6 +2371,9 @@ $layout = @'
 <RadioButton Name="NetworkNav" Style="{StaticResource NavChoice}" Content="Network" Tag="&#xE701;" GroupName="Pages"/>
 <RadioButton Name="AudioNav" Style="{StaticResource NavChoice}" Content="Audio" Tag="&#xE767;" GroupName="Pages"/>
 <RadioButton Name="PrintersNav" Style="{StaticResource NavChoice}" Content="Printers" Tag="&#xE749;" GroupName="Pages"/>
+<RadioButton Name="DriversNav" Style="{StaticResource NavChoice}" Content="Drivers" Tag="&#xE950;" GroupName="Pages"/>
+<RadioButton Name="SoftwareNav" Style="{StaticResource NavChoice}" Content="Software" Tag="&#xE71D;" GroupName="Pages"/>
+<RadioButton Name="UpdatesNav" Style="{StaticResource NavChoice}" Content="Windows Update" Tag="&#xE895;" GroupName="Pages"/>
 <TextBlock Margin="14,10,0,8" FontSize="11" Foreground="#8BA8C7" Text="MANAGE"/>
 <RadioButton Name="RepairNav" Style="{StaticResource NavChoice}" Content="Repair Center" Tag="&#xE90F;" GroupName="Pages"/>
 <RadioButton Name="HistoryNav" Style="{StaticResource NavChoice}" Content="Report history" Tag="&#xE81C;" GroupName="Pages"/>
@@ -2131,6 +2592,60 @@ $layout = @'
   <TextBlock Name="StorageStamp" Foreground="{DynamicResource Accent}" Margin="0,14,0,4" Text="Run a full scan to see results."/>
   <StackPanel Name="StorageRows"/>
  </StackPanel></Border>
+</StackPanel><StackPanel Name="DriversPage" Visibility="Collapsed">
+ <Border Style="{StaticResource Card}"><StackPanel>
+  <TextBlock Style="{StaticResource Heading}" Text="Drivers and device status"/>
+  <TextBlock Style="{StaticResource Hint}" Text="Search by device, provider or class. Offers and Device Manager flags appear first. Driver date is separate from installation date."/>
+  <TextBlock Name="DriversStamp" Foreground="{DynamicResource Accent}" Margin="0,14,0,4" Text="Run a full scan to see results."/>
+  <StackPanel Name="DriversRows"/>
+  <Button Name="DriversSettings" HorizontalAlignment="Left" Content="Update check settings" Margin="0,10,0,0"/>
+ </StackPanel></Border>
+ <Border Style="{StaticResource Card}"><StackPanel>
+  <TextBlock Style="{StaticResource Heading}" Text="Find a record"/>
+  <TextBox Name="DriversSearch" AutomationProperties.Name="Filter Drivers records" Padding="10,7" Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource Ink}" BorderBrush="{DynamicResource Stroke}" Margin="0,12,0,8"/>
+  <DockPanel Margin="0,0,0,10">
+   <Button DockPanel.Dock="Right" Name="DriversNext" Content="Next" IsEnabled="False"/>
+   <Button DockPanel.Dock="Right" Name="DriversPrev" Content="Previous" IsEnabled="False" Margin="6,0"/>
+   <TextBlock Name="DriversCount" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+  </DockPanel>
+  <StackPanel Name="DriversList"/>
+ </StackPanel></Border>
+</StackPanel><StackPanel Name="SoftwarePage" Visibility="Collapsed">
+ <Border Style="{StaticResource Card}"><StackPanel>
+  <TextBlock Style="{StaticResource Heading}" Text="Desktop apps and Office"/>
+  <TextBlock Style="{StaticResource Hint}" Text="WinGet offers appear first, followed by registered desktop apps. The Office suite build covers apps such as PowerPoint, Word and Excel. Install records may reflect maintenance."/>
+  <TextBlock Name="SoftwareStamp" Foreground="{DynamicResource Accent}" Margin="0,14,0,4" Text="Run a full scan to see results."/>
+  <StackPanel Name="SoftwareRows"/>
+  <Button Name="SoftwareSettings" HorizontalAlignment="Left" Content="Update check settings" Margin="0,10,0,0"/>
+ </StackPanel></Border>
+ <Border Style="{StaticResource Card}"><StackPanel>
+  <TextBlock Style="{StaticResource Heading}" Text="Find a record"/>
+  <TextBox Name="SoftwareSearch" AutomationProperties.Name="Filter Software records" Padding="10,7" Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource Ink}" BorderBrush="{DynamicResource Stroke}" Margin="0,12,0,8"/>
+  <DockPanel Margin="0,0,0,10">
+   <Button DockPanel.Dock="Right" Name="SoftwareNext" Content="Next" IsEnabled="False"/>
+   <Button DockPanel.Dock="Right" Name="SoftwarePrev" Content="Previous" IsEnabled="False" Margin="6,0"/>
+   <TextBlock Name="SoftwareCount" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+  </DockPanel>
+  <StackPanel Name="SoftwareList"/>
+ </StackPanel></Border>
+</StackPanel><StackPanel Name="UpdatesPage" Visibility="Collapsed">
+ <Border Style="{StaticResource Card}"><StackPanel>
+  <TextBlock Style="{StaticResource Heading}" Text="Windows Update and recent history"/>
+  <TextBlock Style="{StaticResource Hint}" Text="See non-driver offers and up to 20 installation attempts from the latest 100 events. Past failures may have been resolved. See Drivers for driver offers."/>
+  <TextBlock Name="UpdatesStamp" Foreground="{DynamicResource Accent}" Margin="0,14,0,4" Text="Run a full scan to see results."/>
+  <StackPanel Name="UpdatesRows"/>
+  <Button Name="UpdatesSettings" HorizontalAlignment="Left" Content="Update check settings" Margin="0,10,0,0"/>
+ </StackPanel></Border>
+ <Border Style="{StaticResource Card}"><StackPanel>
+  <TextBlock Style="{StaticResource Heading}" Text="Find a record"/>
+  <TextBox Name="UpdatesSearch" AutomationProperties.Name="Filter Windows Update records" Padding="10,7" Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource Ink}" BorderBrush="{DynamicResource Stroke}" Margin="0,12,0,8"/>
+  <DockPanel Margin="0,0,0,10">
+   <Button DockPanel.Dock="Right" Name="UpdatesNext" Content="Next" IsEnabled="False"/>
+   <Button DockPanel.Dock="Right" Name="UpdatesPrev" Content="Previous" IsEnabled="False" Margin="6,0"/>
+   <TextBlock Name="UpdatesCount" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+  </DockPanel>
+  <StackPanel Name="UpdatesList"/>
+ </StackPanel></Border>
 </StackPanel><StackPanel Name="NetworkPage" Visibility="Collapsed">
  <Border Style="{StaticResource Card}"><StackPanel>
   <TextBlock Style="{StaticResource Heading}" Text="Connection checks"/>
@@ -2192,7 +2707,7 @@ $layout = @'
        <TextBlock Style="{StaticResource Heading}" Text="Saved reports"/>
        <TextBlock Name="ReportLocation" Foreground="{DynamicResource Accent}" FontSize="13" TextWrapping="Wrap" Margin="0,8,0,3"/>
        <TextBlock Name="ReportCount" Style="{StaticResource Hint}"/>
-       <TextBlock Style="{StaticResource Hint}" Text="Reports can contain device names, addresses and usage history from any PC scanned with this copy. Keep them private."/>
+       <TextBlock Style="{StaticResource Hint}" Text="Reports can contain installed apps, device names, addresses and usage history from any PC scanned with this copy. Keep them private."/>
        <StackPanel Name="HistoryRows" Margin="0,10,0,0"/>
       </StackPanel></Border>
      </StackPanel>
@@ -2221,6 +2736,10 @@ $layout = @'
        <TextBlock Style="{StaticResource Heading}" Text="Full scan options"/>
        <CheckBox Name="Online" Content="Test connectivity"/>
        <TextBlock Style="{StaticResource Hint}" Text="Ping your gateway, resolve www.microsoft.com and try 1.1.1.1 on port 443."/>
+       <CheckBox Name="CheckWindows" Content="Check Windows and driver updates"/>
+       <TextBlock Style="{StaticResource Hint}" Text="Queries the configured Windows Update service during a full scan. Allows about a minute for the search. No updates are installed."/>
+       <CheckBox Name="CheckApps" Content="Check app and Office updates"/>
+       <TextBlock Style="{StaticResource Hint}" Text="Uses the WinGet community source and Microsoft Office release feed. These checks can contact external services and refresh local catalog data. Follow your IT policy."/>
        <CheckBox Name="Paths" Content="Include the five largest file paths"/>
        <TextBlock Style="{StaticResource Hint}" Text="Adds private file paths to the HTML report for the selected profile folders."/>
       </StackPanel></Border>
@@ -2253,7 +2772,7 @@ $work = [Windows.SystemParameters]::WorkArea
 $window.Height = [Math]::Min($window.Height, $work.Height - 12.0)
 $window.Width = [Math]::Min($window.Width, $work.Width - 12.0)
 $ui = @{}
-foreach ($id in 'Machine','OverviewNav','InsightsNav','SystemNav','StorageNav','NetworkNav','AudioNav','PrintersNav','RepairNav','HistoryNav','SettingsNav','Full','TitleText','Capture','StatusText','Progress','ResultsScroll','OverviewPage','CpuValue','CpuBar','CpuDetail','RamValue','RamBar','RamDetail','DiskValue','DiskBar','DiskDetail','ChargeValue','ChargeBar','ChargeDetail','PauseMonitor','LiveStamp','CpuPeak','CpuLine','CpuDot','RamPeak','RamLine','RamDot','CpuList','RamList','OpenInsights','FirstInsight','SummaryLine','Updated','Model','OsInfo','Chip','OverviewRows','OverviewHint','Devices','Compare','InsightsPage','InsightStamp','CountReview','CountLimited','CountOK','HideOK','InsightsList','SystemPage','SystemStamp','SystemRows','StoragePage','StorageStamp','StorageRows','NetworkPage','NetworkStamp','NetworkRows','AudioPage','AudioCheck','AudioCompare','AudioStamp','AudioRows','PrintersPage','PrintersCheck','PrintersStamp','PrintersRows','RepairPage','RealtekPreview','SoundPreview','PrintPreview','DnsPreview','Plan','PlanTitle','PlanState','PlanImpact','PlanCode','Unlock','Apply','Dismiss','RepairResult','HistoryPage','ReportLocation','ReportCount','HistoryRows','SettingsPage','Shortcut','ShortcutStatus','Light','Live','RefreshEvery','Online','Paths','Folder','Report','ExportZip') {
+foreach ($id in 'DriversNav','DriversPage','DriversStamp','DriversRows','DriversSettings','DriversSearch','DriversCount','DriversNext','DriversPrev','DriversList','SoftwareNav','SoftwarePage','SoftwareStamp','SoftwareRows','SoftwareSettings','SoftwareSearch','SoftwareCount','SoftwareNext','SoftwarePrev','SoftwareList','UpdatesNav','UpdatesPage','UpdatesStamp','UpdatesRows','UpdatesSettings','UpdatesSearch','UpdatesCount','UpdatesNext','UpdatesPrev','UpdatesList','Machine','OverviewNav','InsightsNav','SystemNav','StorageNav','NetworkNav','AudioNav','PrintersNav','RepairNav','HistoryNav','SettingsNav','Full','TitleText','Capture','StatusText','Progress','ResultsScroll','OverviewPage','CpuValue','CpuBar','CpuDetail','RamValue','RamBar','RamDetail','DiskValue','DiskBar','DiskDetail','ChargeValue','ChargeBar','ChargeDetail','PauseMonitor','LiveStamp','CpuPeak','CpuLine','CpuDot','RamPeak','RamLine','RamDot','CpuList','RamList','OpenInsights','FirstInsight','SummaryLine','Updated','Model','OsInfo','Chip','OverviewRows','OverviewHint','Devices','Compare','InsightsPage','InsightStamp','CountReview','CountLimited','CountOK','HideOK','InsightsList','SystemPage','SystemStamp','SystemRows','StoragePage','StorageStamp','StorageRows','NetworkPage','NetworkStamp','NetworkRows','AudioPage','AudioCheck','AudioCompare','AudioStamp','AudioRows','PrintersPage','PrintersCheck','PrintersStamp','PrintersRows','RepairPage','RealtekPreview','SoundPreview','PrintPreview','DnsPreview','Plan','PlanTitle','PlanState','PlanImpact','PlanCode','Unlock','Apply','Dismiss','RepairResult','HistoryPage','ReportLocation','ReportCount','HistoryRows','SettingsPage','Shortcut','ShortcutStatus','Light','Live','RefreshEvery','Online','CheckWindows','CheckApps','Paths','Folder','Report','ExportZip') {
     $ui[$id] = $window.FindName($id)
     if ($null -eq $ui[$id]) { throw "Missing interface element: $id" }
 }
@@ -2263,7 +2782,7 @@ $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(200)
 
 function Set-ScanBusy([bool]$Busy) {
-    foreach ($id in 'Full','Devices','Compare','Paths','Online','AudioCheck','PrintersCheck','AudioCompare','SoundPreview','RealtekPreview','PrintPreview','DnsPreview') { $ui[$id].IsEnabled = !$Busy }
+    foreach ($id in 'Full','Devices','Compare','Paths','Online','CheckWindows','CheckApps','AudioCheck','PrintersCheck','AudioCompare','SoundPreview','RealtekPreview','PrintPreview','DnsPreview') { $ui[$id].IsEnabled = !$Busy }
     $ui.Report.IsEnabled = (!$Busy -and [bool]$state.LastReport)
     $ui.ExportZip.IsEnabled = $ui.Report.IsEnabled
     $ui.Progress.Visibility = if ($Busy) { 'Visible' } else { 'Collapsed' }
@@ -2273,7 +2792,7 @@ $state.Page = 'Overview'
 $state.Probe = $null
 $state.NextRead = [datetime]::MinValue
 $state.Scanning = @()
-$pages = 'Overview','Insights','System','Storage','Network','Audio','Printers','Repair','History','Settings'
+$pages = 'Overview','Insights','System','Storage','Network','Audio','Printers','Drivers','Software','Updates','Repair','History','Settings'
 $dark = @{}
 $light = @{CanvasBrush='#F0F4FA'; Surface='#FFFFFF'; Stroke='#D7E0EB'; Ink='#132D44'; Muted='#475E77'; Accent='#006D73'; Good='#076648'; Attention='#8B5305'; Alert='#B42338'}
 foreach ($key in $light.Keys) { $dark[$key] = $window.Resources[$key] }
@@ -2375,20 +2894,58 @@ function Add-Reading([string]$PageName,[string]$Label,[string]$Reading) {
     $tone = 'Ink'
     if ($Reading -match '^(Running|Default Device|Ready|Resolved |Connected to |Reply in )| -> Default Device$') { $tone = 'Good' }
     elseif ($Reading -match '^(Could not reach|No result for|Stopped|Under 10%)') { $tone = 'Alert' }
-    elseif ($Reading -match '^(Unavailable|Unknown|No reply|Skipped |Configured folder|Service unavailable)|partial scan|work offline enabled') { $tone = 'Attention' }
+    elseif ($Reading -match '^(Driver not installed|Newer channel build|WinGet offer|Required by Windows|[0-9]+ available|Unavailable|Unknown|No reply|Skipped |Configured folder|Service unavailable)|partial scan|work offline enabled') { $tone = 'Attention' }
     $valueText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$tone)
     [Windows.Controls.Grid]::SetColumn($valueText,1)
     [void]$panel.Children.Add($caption)
     [void]$panel.Children.Add($valueText)
     $line.Child = $panel
-    [void]$ui[$PageName+'Rows'].Children.Add($line)
+    $container = if ($PageName.EndsWith('List')) { $PageName } else { $PageName+'Rows' }
+    [void]$ui[$container].Children.Add($line)
 }
+# Materialize only one page of controls, even on PCs with hundreds of devices.
+$inventoryPages = @('Drivers','Software','Updates')
+$state.Inventory = @{}
+$state.Offset = @{}
+function Show-Inventory([string]$Page,[int]$Offset) {
+    $limit = 20
+    $records = $state.Inventory[$Page]
+    $term = $ui[$Page+'Search'].Text.Trim()
+    if ($term) {
+        $records = @($records | Where-Object {
+            $_ -and ($_.Name.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                     $_.Info.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0)
+        })
+    }
+    $ui[$Page+'List'].Children.Clear()
+    $end = [Math]::Min([int]$records.Count,($Offset+$limit))
+    $state.Offset[$Page] = $Offset
+    $ui[$Page+'Prev'].IsEnabled = $Offset -gt 0
+    $ui[$Page+'Next'].IsEnabled = $end -lt $records.Count
+    $ui[$Page+'Count'].Text = if ($end) { "$($Offset+1)-$end of $($records.Count)" } else { 'No records to show' }
+    for ($i=$Offset; $i -lt $end; $i++) {
+        Add-Reading ($Page+'List') $records[$i].Name $records[$i].Info
+    }
+}
+foreach ($area in $inventoryPages) {
+    $ui[$area+'Settings'].Add_Click({ Show-Page 'Settings' })
+    $ui[$area+'Search'].Add_TextChanged({ param($sender,$e) Show-Inventory ($sender.Name -replace 'Search$','') 0 })
+    foreach ($direction in 'Prev','Next') {
+        $ui[$area+$direction].Add_Click({
+            param($sender,$e)
+            $key = $sender.Name -replace '(Prev|Next)$',''
+            $delta = if ($sender.Name.EndsWith('Next')) { 20 } else { -20 }
+            Show-Inventory $key ($state.Offset[$key]+$delta)
+        })
+    }
+}
+
 function Show-PendingReadings {
     $queue = $state.Shared.Messages
     while ($queue.Count -gt 0) {
         $msg = $queue.Dequeue()
         Add-Reading $msg.Group $msg.Label $msg.Reading
-        if ($state.Shared.Mode -eq 'Full' -and $msg.Label -in @('Estimated capacity retained','Storage reminder','Network tests','Internet TCP','Name resolution','Windows Audio','Print Spooler')) {
+        if ($state.Shared.Mode -eq 'Full' -and $msg.Label -in @('Estimated capacity retained','Storage reminder','Network tests','Internet TCP','Name resolution','Windows Audio','Print Spooler','Driver updates','App updates','System updates','Office suite')) {
             Add-Reading 'Overview' $msg.Label $msg.Reading
         }
     }
@@ -2414,12 +2971,12 @@ function Select-ScanFormat([string]$ScanName) {
   <TextBlock Name="ScanName" Foreground="{DynamicResource Accent}" Margin="0,5,0,14"/>
   <Border Style="{DynamicResource Card}"><StackPanel>
    <TextBlock Style="{DynamicResource Heading}" Text="For AI troubleshooting"/>
-   <TextBlock Style="{DynamicResource Hint}" Text="Includes Report.txt and a filtered HTML copy. Omits private network details, largest file paths and raw battery history. Review the device details before sharing."/>
+   <TextBlock Style="{DynamicResource Hint}" Text="Includes Report.txt and a filtered HTML copy. Omits inventory lists, network details, file paths and raw battery history. Review the device details before sharing."/>
    <Button Name="AiZip" Tag="AI" IsDefault="True" Content="Save AI report ZIP" Margin="0,13,0,0" Background="#5ADFCF" Foreground="#052B39"/>
   </StackPanel></Border>
   <Border Style="{DynamicResource Card}"><StackPanel>
    <TextBlock Style="{DynamicResource Heading}" Text="Original report files"/>
-   <TextBlock Style="{DynamicResource Hint}" Text="Includes Overview.html and Battery.html when available. May reveal private addresses, file paths, device identifiers and usage history."/>
+   <TextBlock Style="{DynamicResource Hint}" Text="Includes Overview.html and Battery.html when available. May reveal installed apps, devices, addresses, file paths and usage history."/>
    <Button Name="RawZip" Tag="Original" Content="Save original ZIP (private)" Margin="0,13,0,0"/>
   </StackPanel></Border>
   <DockPanel>
@@ -2763,12 +3320,17 @@ function Start-Check([string]$Mode) {
     }
     Reset-Plan
     Clear-Advice 'Reading this scan...'
-    $state.Scanning = if ($Mode -eq 'Full') { @('System','Audio','Printers','Storage','Network') } else { @('Audio','Printers') }
+    $state.Scanning = if ($Mode -eq 'Full') { @('System','Audio','Printers','Storage','Network','Drivers','Software','Updates') } else { @('Audio','Printers') }
     foreach ($pg in $state.Scanning) {
         $ui[$pg+'Rows'].Children.Clear()
         $ui[$pg+'Stamp'].Text = 'Scan in progress'
     }
     if ($Mode -eq 'Full') {
+        $state.Inventory = @{}
+        foreach ($pg in $inventoryPages) {
+            $ui[$pg+'Search'].Clear()
+            Show-Inventory $pg 0
+        }
         $ui.OverviewRows.Children.Clear()
         $ui.OverviewHint.Text = 'Detailed readings appear on each page as they arrive.'
         Show-Page 'Overview'
@@ -2778,6 +3340,9 @@ function Start-Check([string]$Mode) {
         Root=$state.Root
         Mode=$Mode
         Online=[bool]$ui.Online.IsChecked
+        CheckWindows=[bool]$ui.CheckWindows.IsChecked
+        CheckApps=[bool]$ui.CheckApps.IsChecked
+        Inventory=@{}
         Paths=[bool]$ui.Paths.IsChecked
         Messages=[Collections.Queue]::Synchronized([Collections.Queue]::new())
         Status='Reading playback devices...'
@@ -2824,6 +3389,8 @@ $timer.Add_Tick({
             $ui[$pg+'Stamp'].Text = "Last scan at $stamp"
         }
         if ($shared.Mode -eq 'Full') {
+            $state.Inventory = $shared.Inventory
+            foreach ($pg in $inventoryPages) { Show-Inventory $pg 0 }
             $ui.OverviewHint.Text = "Full scan at $stamp. Select a page for details."
         }
         $scopeName = switch ($shared.Mode) {

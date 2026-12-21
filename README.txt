@@ -1,4 +1,4 @@
-ITAssist 1.0.2 | Startup troubleshooting
+ITAssist 1.1.0-preview.1 | Startup troubleshooting
 
 The repository contains source code. Follow README.md to run the script.
 The optional launcher can be built from Source using Source/BUILD.txt.

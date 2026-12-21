@@ -1,6 +1,40 @@
 # ITAssist
 
-**Windows diagnostics for helpdesk troubleshooting** · v1.0.2 · Windows PowerShell 5.1
+**Windows diagnostics for helpdesk troubleshooting** · v1.1.0-preview.1 · Windows PowerShell 5.1
+
+> **Development preview** · [v1.0.2 remains the stable release](https://github.com/MohammedBou-alt/ITAssist/releases/tag/v1.0.2).
+> Use a separate writable folder. This branch needs testing on Windows 11 x64.
+> The screenshots below show earlier versions.
+
+## Check drivers and software
+
+Select **Run full scan** as a standard user. These three pages work with local records by default. Use the search box to filter records and page through 20 at a time.
+
+| Page | Local readings | Optional check in Settings |
+| --- | --- | --- |
+| Drivers | Driver records, providers, versions and dates, plus Device Manager status. Code 28 means a driver is missing. | **Check Windows and driver updates** lists driver offers from the configured Windows Update service. |
+| Software | Registered desktop apps for the computer and current user. Standard Click-to-Run folders are also checked for PowerPoint, Word, Excel, classic Outlook, OneNote and Access. | **Check app and Office updates** lists WinGet upgrade candidates and compares the Office suite build to its configured release channel. |
+| Windows Update | Restart request and up to 20 installation attempts from the latest 100 events. The last success is limited to this history. | **Check Windows and driver updates** shows non-driver offers, including optional updates. |
+
+Turn on only the sources your organization permits, then run another full scan.
+Neither option installs updates. The existing connectivity test is independent.
+Windows Update uses the system's default service. WinGet runs
+`list --upgrade-available --source winget --disable-interactivity` and can refresh
+local catalogs. ITAssist reads Microsoft's public
+[Office channel feed](https://clients.config.office.net/releases/v1.0/OfficeReleases)
+over HTTPS without sending local version numbers or requesting a registry URL.
+Checks can contact external services. The Office feed and WinGet table format
+can change.
+
+**Interpreting a result**
+
+- A driver date is distinct from the installation date. Registry dates can reflect maintenance. Missing dates stay unknown.
+- Offers are separate records. There is no name-based guess about which driver or application an offer replaces. WinGet cannot match every desktop, Store or portable app. Unrecognized output or zero verifiable rows leaves coverage uncertain.
+- A newer Office build may be staged or deferred by your organization. Verify it in PowerPoint under **File > Account** and follow IT policy.
+- Disabled, unsupported, partial and failed checks never establish that the machine is fully updated. Check your management portal when coverage is limited.
+- The original HTML and original ZIP can reveal software and hardware inventories. Keep them private. The filtered ZIP retains scan summaries and omits the new item lists, Office builds and update titles. Review it before sharing.
+
+## Dashboard
 
 ITAssist gives Windows helpdesk technicians a live view of a PC and a local
 HTML report they can review after a scan. For a second opinion, export one
@@ -124,7 +158,7 @@ have been removed.
 - [Build instructions](Source/BUILD.txt) cover the x64 launcher and digest.
 - [Validation checklist](tests/Windows.md) covers the test cases and limits.
 
-The dashboard and filtered export were exercised on one Windows 11 laptop.
+In v1.0.2 the dashboard and filtered export were exercised on one Windows 11 laptop.
 One full-scan ZIP was opened and its text and HTML contents matched.
 Physical USB use, additional PCs and live repair actions remain unverified.
 

@@ -1,6 +1,48 @@
-# ITAssist 1.0.2 validation
+# ITAssist 1.1.0-preview.1 validation
 
-## Evidence and scope
+Use a separate writable test folder and a standard user account. Keep the
+stable build, its reports and desktop shortcut separate. Do not relax
+security settings to run a preview.
+
+## Automated tests
+
+In a trusted checkout, run both scripts from Windows PowerShell 5.1.
+
+~~~powershell
+.\App\ITAssist.ps1 -SelfTest
+.\tests\Inventory.ps1
+~~~
+
+The second script uses synthetic data. It checks 47 cases covering Device
+Manager codes, missing dates, WinGet output, Office channels, Windows
+Update, opt-in behavior, privacy, HTML escaping and pagination. No live
+providers are needed. The first script exercises ZIP, rule and CPU checks.
+
+## Windows validation still required
+
+- With all network options off, run a full scan. Check the new three pages.
+  Compare device status and versions with Device Manager. Look for PowerPoint
+  under Software on a PC where it is installed. Test search, Previous and
+  Next with more than 20 records, then clear the search and scan again.
+- Compare history with Windows Update. Check the distinction between past
+  failures and current offers. A zero or missing date should stay unknown.
+- On an authorized test PC, enable each update setting separately and then
+  together. Run a full scan after each change. Compare driver and other
+  offers with Windows Update, applications with WinGet and Office with
+  File > Account. Confirm that no update is installed by ITAssist.
+- Try an offline PC with checks enabled. Check partial or unavailable
+  results, including on machines without WinGet or Click-to-Run.
+- Confirm each finding opens its page. Run an audio-only scan and check
+  it does not initiate update searches or clear the previous full inventory.
+- Check the original HTML and both ZIPs locally. The filtered text and HTML
+  must omit the application list, new driver list and update titles.
+  Test opening and filtering a previous v1.0.2 report.
+- Verify light and dark themes, narrow windows, closing during a scan, and
+  removable storage using an authorized test PC. Record only redacted results.
+
+## Earlier v1.0.2 baseline
+
+### Evidence and scope
 
 | Check | Evidence |
 | --- | --- |
@@ -11,7 +53,7 @@
 
 No personal test reports or screenshots are included.
 
-## Repeatable checks
+### Repeatable checks
 
 1. Review the source. In a trusted local checkout, run the command below
    in Windows PowerShell from the repository root.

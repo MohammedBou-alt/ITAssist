@@ -1,4 +1,4 @@
-// ITAssist 1.0.2 Portable. Native Windows x64 launcher for the adjacent PS1.
+// ITAssist 1.1.0-preview.1 Portable. Native Windows x64 launcher for the adjacent PS1.
 // No installer, registry writes, downloads, or automatic administrator request.
 #define UNICODE
 #define _UNICODE
@@ -9,7 +9,7 @@
 #include <string.h>
 #include "digest.h"
 
-static const WCHAR title[] = L"ITAssist 1.0.2 Portable";
+static const WCHAR title[] = L"ITAssist 1.1.0-preview.1 Portable";
 static int fail(LPCWSTR message) {
     MessageBoxW(NULL, message, title, MB_OK | MB_ICONERROR);
     return 1;
