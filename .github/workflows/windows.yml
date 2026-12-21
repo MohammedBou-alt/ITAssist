@@ -1,0 +1,61 @@
+name: Windows source verification
+
+on:
+  push:
+    branches:
+      - main
+      - prep/signpath
+      - develop/v1.1.0
+  pull_request:
+    branches: [main, develop/v1.1.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-source-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Validate source and rebuild the x64 launcher
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Check out the exact workflow commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Check the commit and Windows PowerShell syntax
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          Write-Output "Verified checkout $head"
+          .\.github\scripts\Check-Source.ps1
+
+      - name: Verify and unpack Zig 0.13.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $uri = 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip'
+          $expected = 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158'
+          $archive = Join-Path $env:RUNNER_TEMP 'zig-0.13.0.zip'
+          Invoke-WebRequest -Uri $uri -OutFile $archive -TimeoutSec 180 -MaximumRetryCount 2
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw 'Zig archive digest mismatch' }
+          Write-Output "Zig archive SHA-256 $actual"
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the verified compiler' }
+
+      - name: Build twice and compare without running or publishing the EXE
+        run: |
+          $zig = Join-Path $env:RUNNER_TEMP 'zig-windows-x86_64-0.13.0\zig.exe'
+          .\.github\scripts\Check-Build.ps1 -Zig $zig
