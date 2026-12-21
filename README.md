@@ -2,21 +2,43 @@
 
 **Windows diagnostics for helpdesk troubleshooting** · v1.0.2 · Windows PowerShell 5.1
 
-ITAssist helps a technician answer three questions about a Windows laptop.
-What does Windows report right now? Which readings need a closer look? What
-can the user share without handing over the entire diagnostic history?
+ITAssist gives Windows helpdesk technicians a live view of a PC and a local
+HTML report they can review after a scan. For a second opinion, export one
+scan as a filtered ZIP and review it before sharing. ITAssist does not
+upload reports or require an AI account.
 
-Run a scan to create a local HTML report. Pick one scan to export a filtered
-ZIP for review by a technician or an AI assistant. No AI account, API key or
-automatic upload is involved.
+[![ITAssist Overview showing CPU and memory graphs, free disk space, battery charge and the busiest processes](docs/screenshots/01-dashboard.webp)](docs/screenshots/01-dashboard.webp)
 
-## A support example
+[Run from source](#run-from-source) · [Battery example](#a-battery-support-case) · [Compare report exports](#choose-what-to-share)
 
-A laptop shows 100% charge but runs down quickly. Suppose its design capacity
-is 50,000 mWh and its full charge capacity is 25,000 mWh. ITAssist calculates
-50% retained capacity. The battery can be fully charged while storing only
-half its original energy. The next useful question is how long the laptop
-lasts unplugged during normal use.
+## A battery support case
+
+**Why does a laptop run down quickly even when it shows 100% charge?**
+In these screenshots, a full charge holds 19,958 mWh. The battery was designed
+to hold 40,005 mWh. That leaves **49.9% of the original capacity**. Ask how
+long the laptop lasts unplugged during normal use before recommending a
+replacement.
+
+<details>
+<summary>Smart diagnostics · See the battery warning and the incomplete checks</summary>
+
+![Smart diagnostics showing one battery warning, three limited or skipped checks and eight passing checks](docs/screenshots/02-smart-diagnostics.webp)
+
+</details>
+
+<details>
+<summary>System and battery · Compare full charge capacity with design capacity</summary>
+
+![Windows reports 19,958 mWh at full charge and 40,005 mWh by design](docs/screenshots/03-system-battery.webp)
+
+</details>
+
+<details>
+<summary>View an HTML report from an earlier scan (v1.0.1)</summary>
+
+![Local HTML report showing memory usage, free storage, retained battery capacity and recommended checks](docs/screenshots/05-diagnostic-report.webp)
+
+</details>
 
 ## Run from source
 
@@ -57,12 +79,26 @@ or skipped checks. Scans write reports without applying repairs. The separate
 flushing DNS. Each action requires confirmation and may require elevation.
 A service or device restart can interrupt active work.
 
+<details>
+<summary>View the Repair Center before selecting an action</summary>
+
+![Preview options for Realtek, Windows Audio, printing and DNS with no repairs requested](docs/screenshots/04-repair-center.webp)
+
+</details>
+
 ## Choose what to share
 
 | Export | Contents | Intended use |
 | --- | --- | --- |
 | Save AI report ZIP | Report.txt and a filtered Overview.html with the same readings | Review a single scan before sharing |
 | Save original ZIP | Original Overview.html and Battery.html when available | Private troubleshooting and archival |
+
+<details>
+<summary>View the two ZIP export options</summary>
+
+![Export one scan locally as a filtered ZIP for troubleshooting or as a private archive of the original files](docs/screenshots/06-report-export.webp)
+
+</details>
 
 The filtered export omits the raw battery report, detailed network settings,
 playback names and largest-file paths. It can retain the laptop model, Windows
@@ -75,6 +111,10 @@ www.microsoft.com and attempt a TCP connection to 1.1.1.1 on port 443.
 Including the five largest file paths in the original report is also opt-in.
 
 ## Source and testing
+
+[Browse all six screenshots](docs/screenshots). The app views show v1.0.2.
+The HTML report example comes from v1.0.1. Local paths and the export ID
+have been removed.
 
 - [App/ITAssist.ps1](App/ITAssist.ps1) contains the WPF interface, PowerShell
   checks, embedded C# sampling and audio code, HTML generation and ZIP export.
