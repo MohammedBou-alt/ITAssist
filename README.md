@@ -2,6 +2,10 @@
 
 **Windows diagnostics for helpdesk troubleshooting** · v1.0.2 · Windows PowerShell 5.1
 
+[Privacy policy](PRIVACY.md) · [Security policy](SECURITY.md) · [Code signing policy](CODE_SIGNING.md)
+
+**Release status** · [v1.0.2](https://github.com/MohammedBou-alt/ITAssist/releases/tag/v1.0.2) is the stable, unsigned source release. The [Windows build check](.github/workflows/windows.yml) verifies the launcher without distributing it. [Signing preparation](docs/signing-readiness.md) is in progress.
+
 ITAssist gives Windows helpdesk technicians a live view of a PC and a local
 HTML report they can review after a scan. For a second opinion, export one
 scan as a filtered ZIP and review it before sharing. ITAssist does not

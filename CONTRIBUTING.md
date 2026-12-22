@@ -21,8 +21,9 @@ add your Windows build, ITAssist version and any new steps to that thread.
 **Issues and pull requests are public.** Use invented examples. Keep scan
 folders, HTML reports, ZIP exports (including filtered ones) and raw logs
 off GitHub. Remove usernames, file paths, device IDs, network addresses and
-secrets from error messages and screenshots. If you find a security issue,
-keep sensitive details out of public issues and pull requests.
+secrets from error messages and screenshots. For security concerns, follow the
+[private reporting instructions](SECURITY.md). Review the [privacy policy](PRIVACY.md)
+before sharing any examples.
 
 ## Make a change
 
